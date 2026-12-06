@@ -9,7 +9,8 @@ SFX = "thunder rainUp wind glass chime1 clockStrike shatter powerDown scream sti
 AMB = "storm clock fire heart dawn dark".split()
 VFX = "lightning blackout flash".split()
 MOODS = "slow tense shock whisper calm old".split()
-MISSION = {"cardHidden": ["card"], "holdsCard": ["card"], "notTopVoted": ["who"], "majority": ["q", "value"]}
+MISSION = {"cardHidden": ["card"], "holdsCard": ["card"], "notTopVoted": ["who"], "majority": ["q", "value"],
+           "given": ["items"], "kept": ["card", "until"], "shown": ["card"], "escape": ["who"], "votedFor": ["who"]}
 
 
 def load_js(cid):
@@ -34,13 +35,15 @@ def check(c):
         if not isinstance(ch.get("story"), list): err("nhân vật %s: story phải là danh sách đoạn văn" % ch.get("id"))
         if "act2" in ch and not isinstance(ch["act2"], list): err("nhân vật %s: act2 phải là danh sách đoạn văn" % ch.get("id"))
     cards = {}
-    for pile in ["scene", "r1", "twist", "r2", "final"]:
+    for pile in ["scene", "r1", "twist", "r2", "final", "private"]:
         for cd in c["cards"].get(pile, []):
             if cd["id"] in cards: err("trùng mã thẻ " + cd["id"])
             cards[cd["id"]] = (pile, cd)
             for k in ["id", "loc", "title", "text", "kind"]:
                 if not cd.get(k): err("thẻ %s thiếu %s" % (cd.get("id"), k))
             cd.setdefault("star", False); cd.setdefault("gm", "")
+            if pile == "private" and cd.get("owner") not in chars: err("thẻ riêng %s thiếu owner (mã nhân vật)" % cd["id"])
+            if pile == "private" and cd.get("dealAt") and cd["dealAt"] not in [p["key"] for p in c["phases"]]: err("thẻ riêng %s: dealAt sai" % cd["id"])
             if pile in ("r1", "r2") and cd["loc"] not in c["locations"].get(pile, []):
                 err("thẻ %s ở '%s' nhưng locations.%s không có địa điểm này" % (cd["id"], cd["loc"], pile))
     for r in ["r1", "r2"]:
@@ -67,6 +70,11 @@ def check(c):
     for q in ["time", "motive"]:
         ids = [o["id"] for o in B[q]["options"]]
         if B[q]["answer"] not in ids: err("ballot.%s.answer không nằm trong options" % q)
+    for q in B.get("extra", []):
+        if not q.get("id") or not q.get("label"): err("ballot.extra: câu thiếu id/label")
+        elif q.get("options") == "characters":
+            if q.get("answer") not in chars: err("ballot.extra %s: answer phải là mã nhân vật" % q["id"])
+        elif q.get("answer") not in [o["id"] for o in q.get("options", [])]: err("ballot.extra %s: answer không nằm trong options" % q["id"])
     for cid, ms in c["scoring"]["missions"].items():
         if cid not in chars: err("scoring.missions có %s không tồn tại" % cid)
         for m in ms:
@@ -75,6 +83,9 @@ def check(c):
             for f in MISSION[m["type"]]:
                 if f not in m: err("nhiệm vụ %s/%s thiếu %s" % (cid, m["type"], f))
             if "card" in m and m["card"] not in cards: err("nhiệm vụ %s: thẻ %s không có" % (cid, m["card"]))
+            if m.get("type") == "kept" and m.get("until") not in keys: err("nhiệm vụ %s: until %s không phải giai đoạn" % (cid, m.get("until")))
+            for g in m.get("items", []):
+                if g.get("card") not in cards: err("nhiệm vụ %s: thẻ %s không có" % (cid, g.get("card")))
             if "who" in m and m["who"] not in chars: err("nhiệm vụ %s: who %s không có" % (cid, m["who"]))
     for ch in chars:
         if ch not in c["scoring"]["missions"]: err("nhân vật %s chưa có nhiệm vụ tính điểm" % ch)
@@ -145,6 +156,9 @@ def main():
         v = json.load(open(vp, encoding="utf-8")); room = v.pop("room")
         for i, e in enumerate(v.get("solution", {}).get("epilogue", [])):
             e.setdefault("audio", room + "-epi-" + str(i)); e.setdefault("mood", "calm")  # câu mới chưa thu giọng thì đọc bằng giọng trình duyệt
+        for key, lines in v.get("narration", {}).items():  # câu dẫn riêng của bản này: file giọng <PHÒNG>-<khóa>-<i>
+            for i, l in enumerate(lines):
+                if l.get("say"): l.setdefault("audio", room + "-" + key + "-" + str(i))
         m = copy.deepcopy(c); m.update(copy.deepcopy(v))
         VE = check(m)
         if VE:

@@ -46,7 +46,7 @@
     return "Manh mối " + (this._cardNo[id] || id);
   };
   // thẻ của mọi chồng; "final" (tùy chọn) là hồ sơ cuối, chỉ mở bằng giai đoạn reveal: "final"
-  E.allCards = function () { const k = this.c.cards; return [].concat(k.scene, k.r1, k.twist, k.r2, k.final || []); };
+  E.allCards = function () { const k = this.c.cards; return [].concat(k.scene, k.r1, k.twist, k.r2, k.final || [], k.private || []); };
   E.emit = function (fx) { this.fx.push(fx); };
   E.takeFx = function () { const f = this.fx; this.fx = []; return f; };
 
@@ -135,7 +135,7 @@
     ["r1", "r2"].forEach((r) => { piles[r] = {}; this.c.locations[r].forEach((loc) => (piles[r][loc] = [])); });
     this.c.cards.r1.forEach((c) => piles.r1[c.loc].push(c.id));
     this.c.cards.r2.forEach((c) => piles.r2[c.loc].push(c.id));
-    s.piles = piles; s.holders = {}; s.public = {}; s.votes = {}; s.results = null;
+    s.piles = piles; s.holders = {}; s.public = {}; s.votes = {}; s.results = null; s.cardLog = [];
     this.log("Ván chơi bắt đầu. Quản trò đã tắt đèn.");
     this.enterPhase(0);
     return { ok: true };
@@ -151,6 +151,11 @@
       this.c.cards[ph.reveal].forEach((card) => { if (!s.public[card.id]) s.public[card.id] = { by: "gm", at: Date.now() }; });
       this.log("Quản trò mở " + this.c.cards[ph.reveal].length + " thẻ cho cả bàn: " + this.c.cards[ph.reveal].map((c) => this.cardName(c.id) + " (" + c.title + ")").join(", ") + ".");
     }
+    (this.c.cards.private || []).forEach((card) => { // thẻ riêng phát sẵn cho chủ nhân (vd. thư, giấy tờ riêng)
+      if ((card.dealAt || this.c.phases[0].key) !== ph.key || s.holders[card.id]) return;
+      const to = this.pidOfChar(card.owner); if (!to) return;
+      s.holders[card.id] = to; this.emit({ to, kind: "found", card: card.id, given: true });
+    });
     if (ph.spotlight && ph.spotlight.startAtRemaining == null) this.startSpotlight();
     this.log("— " + ph.name + " —", { kind: "phase" });
     this.emit({ to: null, kind: "narrate", key: ph.narrate, phase: idx });
@@ -269,19 +274,37 @@
     const pile = s.piles[info.round][loc]; if (!pile.length) return this.emit({ to: pid, kind: "toast", text: "Ở đây không còn gì để tìm." });
     const id = pile.shift();
     s.holders[id] = pid; s.searchesUsed[pid] = (s.searchesUsed[pid] || 0) + 1;
-    this.log(this.playerLabel(pid) + " lục soát " + loc + " và cầm theo một thẻ.");
+    if (this.phaseDef().search.autoPublic) { // vòng điều tra mở thẻ công khai ngay khi tìm thấy
+      s.public[id] = { by: pid, at: Date.now(), found: true };
+      const card = this.findCard(id);
+      this.log(this.playerLabel(pid) + " lục soát " + loc + " và mở " + this.cardName(id) + ": " + card.title + ".", { kind: "reveal" });
+      this.emit({ to: null, kind: "sfx", name: "paper" });
+    } else this.log(this.playerLabel(pid) + " lục soát " + loc + " và cầm theo một thẻ.");
     this.emit({ to: pid, kind: "found", card: id });
+  };
+  // nhật ký thao tác thẻ để chấm nhiệm vụ: ai (nhân vật) công khai / đưa / dẫn chứng thẻ nào, ở giai đoạn nào
+  E.cardAct = function (type, pid, id, toPid) {
+    const s = this.s; if (!s.cardLog) s.cardLog = [];
+    s.cardLog.push({ type, card: id, by: (s.players[pid] || {}).charId || null, to: toPid ? (s.players[toPid] || {}).charId || null : null, phase: s.phase });
+  };
+  E.citeCard = function (pid, id) {
+    const s = this.s; if (!s.public[id] || !s.players[pid] || !s.players[pid].charId) return;
+    const ph = this.phaseDef(); if (!ph || ph.vote || ph.final) return;
+    const card = this.findCard(id); if (!card) return;
+    this.cardAct("cite", pid, id);
+    this.log(this.playerLabel(pid) + " đưa ra dẫn chứng trước cả bàn: " + this.cardName(id) + " (" + card.title + ").", { kind: "reveal" });
+    this.emit({ to: null, kind: "sfx", name: "paper" });
   };
   E.revealCard = function (pid, id) {
     const s = this.s; if (s.holders[id] !== pid || s.public[id]) return;
-    s.public[id] = { by: pid, at: Date.now() };
+    s.public[id] = { by: pid, at: Date.now() }; this.cardAct("reveal", pid, id);
     const card = this.findCard(id);
     this.log(this.playerLabel(pid) + " công khai " + this.cardName(id) + ": " + card.title + ".", { kind: "reveal" });
     this.emit({ to: null, kind: "sfx", name: "paper" });
   };
   E.giveCard = function (pid, id, toPid) {
     const s = this.s; if (s.holders[id] !== pid || !s.players[toPid] || toPid === pid) return;
-    s.holders[id] = toPid;
+    s.holders[id] = toPid; this.cardAct("give", pid, id, toPid);
     this.log(this.playerLabel(pid) + " đưa cho " + this.playerLabel(toPid) + " " + this.cardName(id) + ".", { to: toPid, toAlso: pid, kind: "private" });
     this.emit({ to: toPid, kind: "found", card: id, given: true });
   };
@@ -305,7 +328,7 @@
     if (s.hintVotes.length >= need) {
       const hi = s.hintsGiven++, h = this.c.hints[hi]; s.hintVotes = [];
       this.log("Gợi ý của quản trò: " + h, { kind: "hint" });
-      this.emit({ to: null, kind: "say", text: "Quản trò gợi ý. " + h, sfx: "sting", audio: "hint-" + hi, mood: "whisper" });
+      this.emit({ to: null, kind: "say", text: "Quản trò gợi ý. " + h, sfx: "sting", audio: (this.c.__variant ? this.c.__variant + "-" : "") + "hint-" + hi, mood: "whisper" });
     }
   };
 
@@ -315,7 +338,12 @@
     const B = this.c.ballot;
     if (!this.c.characters.some((c) => c.id === b.culprit)) return;
     if (!B.time.options.some((o) => o.id === b.time) || !B.motive.options.some((o) => o.id === b.motive)) return;
-    s.votes[pid] = { culprit: b.culprit, time: b.time, motive: b.motive };
+    const vote = { culprit: b.culprit, time: b.time, motive: b.motive };
+    for (const q of B.extra || []) { // câu hỏi thêm (vd. ai lấy chiếc cặp)
+      const val = b[q.id], ok = q.options === "characters" ? this.c.characters.some((c) => c.id === val) : (q.options || []).some((o) => o.id === val);
+      if (!ok) return; vote[q.id] = val;
+    }
+    s.votes[pid] = vote;
     if (this.seated().every((x) => s.votes[x] || !s.players[x].online)) { this.log("Tất cả đã bỏ phiếu."); this.next(); }
   };
 
@@ -330,15 +358,16 @@
     const answers = { time: {}, motive: {} };
     voters.forEach((pid) => { const v = s.votes[pid]; answers.time[v.time] = (answers.time[v.time] || 0) + 1; answers.motive[v.motive] = (answers.motive[v.motive] || 0) + 1; });
     const majority = (q, val) => (answers[q][val] || 0) > voters.length / 2;
-    const culpritId = c.ballot.culprit.answer;
+    const culpritId = c.ballot.culprit.answer, log = s.cardLog || [], voteIdx = c.phases.findIndex((p) => p.vote);
     const rows = seated.map((pid) => {
       const p = s.players[pid], ch = c.characters.find((x) => x.id === p.charId), v = s.votes[pid] || null;
       const items = [];
-      if (!ch.culprit && !ch.accomplice) { // đồng phạm không được điểm khi chỉ đúng hung thủ
-        const sc = c.scoring.innocent;
-        items.push({ text: "Chỉ đúng hung thủ", pts: sc.culprit, ok: !!v && v.culprit === culpritId });
+      const sc = c.scoring.innocent, others = !ch.culprit && !ch.accomplice; // đồng phạm không được điểm khi chỉ đúng hung thủ
+      if (others || c.scoring.culpritBallot) { // culpritBallot: hung thủ vẫn được chấm các câu ngoài câu "ai là hung thủ"
+        if (others) items.push({ text: c.ballot.culprit.scoreText || "Chỉ đúng hung thủ", pts: sc.culprit, ok: !!v && v.culprit === culpritId });
         items.push({ text: c.ballot.time.scoreText || "Đúng câu hỏi thời điểm", pts: sc.time, ok: !!v && v.time === c.ballot.time.answer });
         items.push({ text: c.ballot.motive.scoreText || "Đúng động cơ", pts: sc.motive, ok: !!v && v.motive === c.ballot.motive.answer });
+        (c.ballot.extra || []).forEach((q) => items.push({ text: q.scoreText || q.label, pts: q.pts != null ? q.pts : 1, ok: !!v && v[q.id] === q.answer }));
       }
       (c.scoring.missions[ch.id] || []).forEach((m) => {
         let ok = false;
@@ -346,6 +375,11 @@
         else if (m.type === "holdsCard") ok = s.holders[m.card] === pid;
         else if (m.type === "notTopVoted") ok = !topVoted(m.who);
         else if (m.type === "majority") ok = majority(m.q, m.value);
+        else if (m.type === "given") ok = (m.items || [m]).every((g) => log.some((e) => e.type === "give" && e.card === g.card && e.by === (g.from || ch.id) && e.to === (g.to || ch.id) && e.phase < voteIdx));
+        else if (m.type === "kept") { const until = c.phases.findIndex((p) => p.key === m.until); ok = !log.some((e) => e.card === m.card && e.by === ch.id && (e.type === "reveal" || (m.noGive && e.type === "give")) && e.phase <= until); }
+        else if (m.type === "shown") ok = log.some((e) => e.card === m.card && e.by === ch.id && (e.type === "reveal" || e.type === "cite") && e.phase < voteIdx);
+        else if (m.type === "escape") { const t = {}; seated.forEach((x) => { const vv = s.votes[x], cx = s.players[x].charId; if (vv && cx !== m.who) t[vv.culprit] = (t[vv.culprit] || 0) + 1; }); const mine = t[m.who] || 0; ok = Object.keys(t).some((k) => k !== m.who && t[k] > mine); }
+        else if (m.type === "votedFor") ok = seated.filter((x) => s.players[x].charId !== ch.id && s.votes[x] && s.votes[x].culprit === m.who).length >= (m.min || 1);
         items.push({ text: m.text, pts: m.pts, ok });
       });
       const score = items.reduce((a, it) => a + (it.ok ? it.pts : 0), 0);

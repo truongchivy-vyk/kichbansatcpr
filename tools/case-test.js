@@ -26,7 +26,7 @@ while (!C.phases[s.phase].final && guard++ < 50) {
   }
   if (ph.search) { const total = C.cards[ph.search.round].length, can = pids.length * ph.search.perPlayer; if (can < total) console.log("  lưu ý " + ph.key + ": " + total + " thẻ nhưng chỉ có " + can + " lượt lục soát (thẻ ★ bị sót sẽ được mở cuối vòng)"); }
   if (ph.vote) {
-    pids.forEach((p) => e.vote(p, { culprit: C.ballot.culprit.answer, time: C.ballot.time.answer, motive: C.ballot.motive.answer }));
+    pids.forEach((p) => { const b = { culprit: C.ballot.culprit.answer, time: C.ballot.time.answer, motive: C.ballot.motive.answer }; (C.ballot.extra || []).forEach((q) => (b[q.id] = q.answer)); e.vote(p, b); });
   } else pids.forEach((p) => e.setReady(p, true));
   pids.forEach((p) => JSON.stringify(e.viewFor(p)));
 }

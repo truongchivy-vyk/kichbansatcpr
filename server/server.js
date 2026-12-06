@@ -142,8 +142,9 @@ function vipOk(ws, v, pass) {
   if (p) {
     const h = crypto.scryptSync(p, Buffer.from(v.salt, "base64"), 32, { N: 16384, r: 8, p: 1 });
     if (crypto.timingSafeEqual(h, Buffer.from(v.hash, "base64"))) return "ok";
+    failed(ws.ip); // chỉ tính lần nhập sai thật; lần hỏi đầu (chưa có mật khẩu) không tính, kẻo cả nhóm chung wifi bị khóa
   }
-  failed(ws.ip); return "bad";
+  return "bad";
 }
 
 const rooms = new Map(); // code -> Room
@@ -322,6 +323,7 @@ function act(room, pid, msg) {
     case "search": engine.search(pid, msg.loc); break;
     case "reveal": engine.revealCard(pid, msg.id); break;
     case "give": engine.giveCard(pid, msg.id, msg.to); break;
+    case "cite": engine.citeCard(pid, msg.id); break;
     case "chat": engine.chat(pid, msg.text, msg.to); break;
     case "vote": engine.vote(pid, msg.ballot || {}); break;
     case "hint": engine.requestHint(pid); break;

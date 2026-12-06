@@ -24,9 +24,11 @@
   const CASE = window.KBS_CASES[pickCase];
   window.KBS_ACTIVE_CASE = CASE;
   const charOf = (id) => CASE.characters.find((c) => c.id === id);
-  const ALLCARDS = [].concat(CASE.cards.scene, CASE.cards.r1, CASE.cards.twist, CASE.cards.r2, CASE.cards.final || []);
-  const cardOf = (id) => ALLCARDS.find((c) => c.id === id);
-  const cardName = (id) => CASE.cardIds ? "Thẻ " + id : "Manh mối " + (ALLCARDS.findIndex((c) => c.id === id) + 1);
+  // tính lại theo CASE.cards hiện tại: phòng có bản riêng (applyVariant) thay cả bộ thẻ
+  let allCardsSrc = null, allCardsList = [];
+  const allCards = () => { if (allCardsSrc !== CASE.cards) { allCardsSrc = CASE.cards; const k = CASE.cards; allCardsList = [].concat(k.private || [], k.scene, k.r1, k.twist, k.r2, k.final || []); } return allCardsList; };
+  const cardOf = (id) => allCards().find((c) => c.id === id);
+  const cardName = (id) => CASE.cardIds ? "Thẻ " + id : "Manh mối " + (allCards().findIndex((c) => c.id === id) + 1);
   // các đoạn chữ trong kịch bản nhắc mã thẻ (V1-02, T-01…): đổi thành "Manh mối N" cho dễ nhớ
   (function renameCodes(o) {
     const re = /(?:[Tt]hẻ\s+)?\b((?:V1|V2|T)-\d{2})\b/g;
@@ -300,6 +302,7 @@
       case "search": engine.search(pid, msg.loc); break;
       case "reveal": engine.revealCard(pid, msg.id); break;
       case "give": engine.giveCard(pid, msg.id, msg.to); break;
+      case "cite": engine.citeCard(pid, msg.id); break;
       case "chat": engine.chat(pid, msg.text, msg.to); break;
       case "vote": engine.vote(pid, msg.ballot || {}); break;
       case "hint": engine.requestHint(pid); break;
@@ -728,11 +731,13 @@
     const rot = ((id.charCodeAt(id.length - 1) % 5) - 2) * 0.6;
     let s = '<div class="card ' + (opts.secret ? "secret " : "") + (ui.newCards.has(id) ? "new" : "") + '" style="--rot:' + rot + 'deg">' + (img(id) ? '<img class="cimg" src="' + img(id) + '" alt="" loading="lazy">' : "") + '<span class="cid">' + esc(cardName(c.id)) + (c.star ? " ★" : "") + '</span><span class="cloc">' + esc(c.loc) + "</span><h4>" + esc(c.title) + "</h4><p>" + esc(c.text) + "</p>";
     if (opts.by) s += '<div class="by">' + esc(opts.by) + "</div>";
-    if (opts.gm) s += '<div class="gm"><b>' + esc(c.kind) + ".</b> " + esc(c.gm) + "</div>";
+    if (opts.gm && (c.gm || c.kind)) s += '<div class="gm"><b>' + esc(c.kind) + ".</b> " + esc(c.gm) + "</div>";
     if (opts.actions) s += '<div class="card-actions">' + opts.actions + "</div>";
     return s + "</div>";
   }
 
+  // nút "Dẫn chứng": đưa một thẻ đã công khai ra trước cả bàn (vụ có citeCards), để chấm nhiệm vụ kiểu "chính tay mình đưa ra"
+  const citeBtn = (id) => { const ph = CASE.phases[(ui.view || {}).phase]; return CASE.citeCards && me() && me().charId && ph && !ph.vote && !ph.final ? '<button data-act="cite" data-id="' + id + '">Dẫn chứng trước cả bàn</button>' : ""; };
   function cluesHtml(v) {
     const pubIds = new Set(v.publicCards.map((p) => p.id));
     const mineSecret = v.myCards.filter((id) => !pubIds.has(id));
@@ -743,10 +748,10 @@
       actions: '<button data-act="reveal" data-id="' + id + '">Công khai cho cả bàn</button><select data-act="give" data-id="' + id + '"><option value="">Đưa cho…</option>' + others.map((p) => '<option value="' + p.pid + '">' + esc(charOf(p.charId).short) + "</option>").join("") + "</select>",
     })).join("") + "</div>" : '<p class="muted">Chưa có. Đi lục soát ở vòng điều tra để tìm thẻ.</p>';
     s += '<div class="section-title">Thẻ đã công khai <span class="tag">' + v.publicCards.length + "</span></div>";
-    const sorted = v.publicCards.slice().sort((a, b) => ALLCARDS.findIndex((c) => c.id === a.id) - ALLCARDS.findIndex((c) => c.id === b.id));
+    const sorted = v.publicCards.slice().sort((a, b) => allCards().findIndex((c) => c.id === a.id) - allCards().findIndex((c) => c.id === b.id));
     s += sorted.length ? '<div class="cards">' + sorted.map((p) => cardHtml(p.id, {
       by: p.by === "gm" ? "Quản trò công khai" : "Công khai bởi " + labelPid(p.by) + (p.holder && p.holder !== p.by ? " · đang ở chỗ " + labelPid(p.holder) : ""),
-      actions: p.holder === PID ? '<select data-act="give" data-id="' + p.id + '"><option value="">Đưa cho…</option>' + others.map((o) => '<option value="' + o.pid + '">' + esc(charOf(o.charId).short) + "</option>").join("") + "</select>" : "",
+      actions: citeBtn(p.id) + (p.holder === PID ? '<select data-act="give" data-id="' + p.id + '"><option value="">Đưa cho…</option>' + others.map((o) => '<option value="' + o.pid + '">' + esc(charOf(o.charId).short) + "</option>").join("") + "</select>" : ""),
     })).join("") + "</div>" : '<p class="muted">Chưa có thẻ nào được công khai.</p>';
     return s;
   }
@@ -768,7 +773,7 @@
     const H = v.holders || {};
     let s = "";
     v.players.filter((p) => p.charId).forEach((p) => {
-      const ids = Object.keys(H).filter((id) => H[id] === p.pid).sort((a, b) => ALLCARDS.findIndex((c) => c.id === a) - ALLCARDS.findIndex((c) => c.id === b));
+      const ids = Object.keys(H).filter((id) => H[id] === p.pid).sort((a, b) => allCards().findIndex((c) => c.id === a) - allCards().findIndex((c) => c.id === b));
       s += '<div class="section-title">' + esc(charOf(p.charId).name) + " (" + esc(p.name) + ') đang giữ <span class="tag">' + ids.length + "</span></div>";
       s += ids.length ? '<div class="cards">' + ids.map((id) => cardHtml(id, { secret: !pubIds.has(id), by: pubIds.has(id) ? "Đã công khai" : "Đang giữ kín", gm: true })).join("") + "</div>" : '<p class="muted">Chưa giữ thẻ nào.</p>';
     });
@@ -777,6 +782,12 @@
     return s;
   }
 
+  // các câu trên phiếu theo thứ tự hiển thị: culprit, time, motive và câu thêm (ballot.extra), hoặc theo ballot.order
+  function ballotQs() {
+    const B = CASE.ballot, all = [Object.assign({ id: "culprit", options: "characters" }, B.culprit), Object.assign({ id: "time" }, B.time), Object.assign({ id: "motive" }, B.motive)].concat(B.extra || []);
+    return B.order ? B.order.map((id) => all.find((q) => q.id === id)).filter(Boolean) : all;
+  }
+  const ballotAns = (q, val) => { if (q.options === "characters") { const c = charOf(val); return c ? c.short || c.name : "?"; } const o = q.options.find((x) => x.id === val); return o ? o.text : "?"; };
   function voteHtml(v) {
     const B = CASE.ballot;
     if (v.watch) {
@@ -785,7 +796,7 @@
       return '<div class="vote"><h2>Phiếu của từng người</h2>' + v.players.filter((p) => p.charId).map((p) => {
         const b = V[p.pid];
         return '<div class="epi"><div class="row" style="margin-bottom:6px">' + avatar(p.charId, true) + "<b style='font-family:var(--sans);font-size:14px'>" + esc(charOf(p.charId).name) + " (" + esc(p.name) + ")</b></div>" +
-          (b ? "Hung thủ: <b>" + esc((charOf(b.culprit) || {}).name || "?") + "</b><br>" + esc(B.time.short || "Thời gian") + ": " + esc(opt("time", b.time)) + "<br>" + esc(B.motive.short || "Động cơ") + ": " + esc(opt("motive", b.motive)) : '<span class="dim">Chưa nộp phiếu</span>') + "</div>";
+          (b ? "Hung thủ: <b>" + esc((charOf(b.culprit) || {}).name || "?") + "</b><br>" + esc(B.time.short || "Thời gian") + ": " + esc(opt("time", b.time)) + "<br>" + esc(B.motive.short || "Động cơ") + ": " + esc(opt("motive", b.motive)) + (B.extra || []).map((q) => "<br>" + esc(q.short || q.label) + ": " + esc(ballotAns(q, b[q.id]))).join("") : '<span class="dim">Chưa nộp phiếu</span>') + "</div>";
       }).join("") + "</div>";
     }
     if (v.myVote) {
@@ -795,10 +806,11 @@
     const b = ui.ballot;
     const opt = (q, id, label, extra) => '<button class="opt ' + (b[q] === id ? "on" : "") + '" data-act="ballot" data-q="' + q + '" data-v="' + id + '">' + (extra || "") + "<span>" + esc(label) + "</span></button>";
     let s = '<div class="vote"><h2>Phiếu bầu kín</h2>';
-    s += "<h3>1. " + esc(B.culprit.label) + '</h3><div class="opts">' + CASE.characters.map((c) => opt("culprit", c.id, c.name, avatar(c.id, true))).join("") + "</div>";
-    s += "<h3>2. " + esc(B.time.label) + '</h3><div class="opts">' + B.time.options.map((o) => opt("time", o.id, o.text)).join("") + "</div>";
-    s += "<h3>3. " + esc(B.motive.label) + '</h3><div class="opts">' + B.motive.options.map((o) => opt("motive", o.id, o.text)).join("") + "</div>";
-    s += '<div class="actions" style="margin-top:18px"><button class="btn primary" data-act="submitVote" ' + (b.culprit && b.time && b.motive ? "" : "disabled") + ">Nộp phiếu</button><span class='muted' style='font-size:13px'>Nộp rồi không sửa được.</span></div></div>";
+    const Q = ballotQs();
+    Q.forEach((q, i) => {
+      s += "<h3>" + (i + 1) + ". " + esc(q.label) + '</h3><div class="opts">' + (q.options === "characters" ? CASE.characters.map((c) => opt(q.id, c.id, c.name, avatar(c.id, true))).join("") : q.options.map((o) => opt(q.id, o.id, o.text)).join("")) + "</div>";
+    });
+    s += '<div class="actions" style="margin-top:18px"><button class="btn primary" data-act="submitVote" ' + (Q.every((q) => b[q.id]) ? "" : "disabled") + ">Nộp phiếu</button><span class='muted' style='font-size:13px'>Nộp rồi không sửa được.</span></div></div>";
     return s;
   }
 
@@ -807,6 +819,7 @@
     const culprit = charOf(CASE.ballot.culprit.answer);
     const total = Object.values(R.tally).reduce((a, b) => a + b, 0) || 1;
     let s = '<div class="verdict"><span class="tag">Hung thủ</span><h2 style="margin-top:8px">' + esc(culprit.name) + "</h2><p>" + esc(CASE.solution.summary) + '</p><p style="font-size:18px;font-family:var(--serif);color:' + (R.caught ? "#9fd49a" : "#ff7b7b") + '">' + (R.caught ? "Cả bàn đã vạch mặt hung thủ." : "Hung thủ đã thoát.") + "</p></div>";
+    if (CASE.ballot.extra) s += '<div class="section-title">Đáp án</div><ol class="chain">' + ballotQs().map((q) => "<li><b>" + esc(q.label) + "</b> " + esc(ballotAns(q, q.answer)) + "</li>").join("") + "</ol>";
     s += '<div class="section-title">Phiếu bầu</div><div class="bars">' + CASE.characters.map((c) => '<div class="bar"><span>' + esc(c.short) + '</span><div class="fill" style="width:' + (R.tally[c.id] / total) * 100 + "%;" + (c.culprit ? "background:var(--gold)" : "") + '"></div><b>' + R.tally[c.id] + "</b></div>").join("") + "</div>";
     s += '<div class="section-title">Bảng điểm</div><table class="score-table"><tr><th>Người chơi</th><th>Phiếu</th><th>Chi tiết</th><th>Điểm</th></tr>' +
       R.rows.map((r, i) => {
@@ -816,7 +829,7 @@
       }).join("") + "</table>";
     s += '<div class="section-title">Phục bàn <button class="btn small" data-act="epilogue">🔈 Nghe kể lại</button></div>' + CASE.solution.epilogue.map((e, i) => '<div class="epi ' + (i === ui.epilogueIdx ? "speaking" : "") + '"><div class="row" style="margin-bottom:6px">' + avatar(e.who, true) + "<b style='font-family:var(--sans);font-size:14px'>" + esc(charOf(e.who).name) + "</b></div>" + esc(e.say) + "</div>").join("");
     s += '<div class="section-title">Chuỗi suy luận</div><ol class="chain">' + CASE.solution.chain.map((c) => "<li><b>" + esc(c[0]) + ".</b> " + esc(c[1]) + "</li>").join("") + "</ol>";
-    s += '<div class="section-title">Toàn bộ thẻ manh mối</div><div class="cards">' + ALLCARDS.map((c) => cardHtml(c.id, { gm: true, by: R.holders[c.id] ? "Cuối game ở chỗ " + labelPid(R.holders[c.id]) : "" })).join("") + "</div>";
+    s += '<div class="section-title">Toàn bộ thẻ manh mối</div><div class="cards">' + allCards().map((c) => cardHtml(c.id, { gm: true, by: R.holders[c.id] ? "Cuối game ở chỗ " + labelPid(R.holders[c.id]) : "" })).join("") + "</div>";
     s += '<div class="section-title">Cùng bàn lại</div><ul>' + CASE.solution.debrief.map((q) => "<li>" + esc(q) + "</li>").join("") + "</ul>";
     s += '<div class="actions" style="margin-top:18px">' + (isHostMe() ? '<button class="btn" data-act="newGame">Chơi ván mới</button>' : "") + '<button class="btn gold" data-act="donate">☕ Ủng hộ tác giả</button></div>';
     return s;
@@ -914,7 +927,7 @@
     const pubIds = new Set(v.publicCards.map((p) => p.id));
     const items = CASE.characters.map((c) => ({ id: "c:" + c.id, kind: "suspect", c }));
     const secret = v.myCards.filter((id) => !pubIds.has(id));
-    const order = (a, b) => ALLCARDS.findIndex((c) => c.id === a) - ALLCARDS.findIndex((c) => c.id === b);
+    const order = (a, b) => allCards().findIndex((c) => c.id === a) - allCards().findIndex((c) => c.id === b);
     v.publicCards.slice().sort((a, b) => order(a.id, b.id)).forEach((p) => items.push({ id: "k:" + p.id, kind: "card", card: p.id, pub: p }));
     secret.sort(order).forEach((id) => items.push({ id: "k:" + id, kind: "card", card: id, secret: true }));
     return items;
@@ -1057,14 +1070,14 @@
         (linked.length ? '<div class="by">Thẻ đang nối dây tới: ' + linked.map((x) => esc(cardName(x))).join(", ") + "</div>" : "") + "</div>";
     } else {
       const mine = it.secret || (it.pub && it.pub.holder === PID);
-      const actions = it.secret ? '<button data-act="reveal" data-id="' + it.card + '">Công khai cho cả bàn</button>' + giveSel(it.card) : mine ? giveSel(it.card) : "";
+      const actions = it.secret ? '<button data-act="reveal" data-id="' + it.card + '">Công khai cho cả bàn</button>' + giveSel(it.card) : citeBtn(it.card) + (mine ? giveSel(it.card) : "");
       const by = it.secret ? "Chỉ bạn thấy thẻ này" : (it.pub.by === "gm" ? "Quản trò công khai" : "Công khai bởi " + labelPid(it.pub.by)) + (it.pub.holder && it.pub.holder !== it.pub.by ? " · đang ở chỗ " + labelPid(it.pub.holder) : "");
       inner = cardHtml(it.card, { secret: it.secret, by, actions });
     }
     o.innerHTML = "<div>" + inner + '<div style="text-align:center;margin-top:14px"><button class="btn" id="closeCard">Đóng</button></div></div>';
     o.hidden = false; KbsAudio.play("paper");
     $("#closeCard").onclick = () => (o.hidden = true);
-    o.onclick = (e) => { if (e.target === o || e.target.closest("[data-act=reveal]")) o.hidden = true; };
+    o.onclick = (e) => { if (e.target === o || e.target.closest("[data-act=reveal]") || e.target.closest("[data-act=cite]")) o.hidden = true; };
     o.onchange = (e) => { if (e.target.closest("select[data-act=give]") && e.target.value) setTimeout(() => (o.hidden = true), 0); };
   }
   addEventListener("resize", () => { const el = $("#boardEl"); if (el && ui.view && Math.abs(el.clientWidth - (board.width || 0)) > 30) { lastContentKey = ""; render(); } });
@@ -1124,6 +1137,7 @@
     else if (a === "ready") send({ t: "ready", on: !(playerByPid(PID) || {}).ready });
     else if (a === "search") send({ t: "search", loc: b.dataset.loc });
     else if (a === "reveal") { if (await ask("Công khai " + cardName(b.dataset.id) + " cho cả bàn? Không thể rút lại.")) send({ t: "reveal", id: b.dataset.id }); }
+    else if (a === "cite") { if (await ask("Đưa " + cardName(b.dataset.id) + " ra làm dẫn chứng trước cả bàn?")) send({ t: "cite", id: b.dataset.id }); }
     else if (a === "hint") send({ t: "hint" });
     else if (a === "done") send({ t: "done" });
     else if (a === "kick") send({ t: "kick", pid: b.dataset.pid });
